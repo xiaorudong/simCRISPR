@@ -11,7 +11,7 @@ sim_crispr(
   baseline_gr = 1,
   trt_eff_mu = -0.5,
   trt_eff_sd = 0.01,
-  sg_eff_prop1 = 0.8,
+  sg_eff_prop1 = 0.5,
   sg_eff_mu1 = -0.3,
   sg_eff_mu2 = NULL,
   distbDNA_sd = 0.02,
@@ -22,7 +22,7 @@ sim_crispr(
   distb_trt_eff_prop1 = 1,
   distb_trt_eff_mu1 = -0.001,
   distb_trt_eff_mu2 = NULL,
-  sample_noise_SD = 0.1,
+  sample_noise_SD = 0,
   noise_SD = 0.005,
   days = 5,
   reps = 3,
@@ -34,7 +34,20 @@ sim_crispr(
   initial_sd = NULL,
   initial_binom_prob = NULL,
   initial_count = NULL,
-  min_initial_count = 10
+  min_initial_count = 10,
+  conditions = c("ctrl", "ctrl_trt", "ko", "ko_trt"),
+  sg_trt_eff_prop0 = 0,
+  distb_trt_eff_prop0 = 0,
+  sg_eff_prop0 = 0,
+  sg_trt_eff_follow_ko = FALSE,
+  sg_eff_dist = NULL,
+  sg_trt_eff_dist = NULL,
+  sample_names = NULL,
+  sfhb_distb_effect = NULL,
+  sfhb_distb_trt_effect = NULL,
+  trt_ko_scale = 1,
+  distb_trt_eff_sd = NULL,
+  seeding_sd = 0
 )
 }
 \arguments{
@@ -46,39 +59,39 @@ sim_crispr(
 
 \item{baseline_gr}{Baseline cell growth rate. This is the intrinsic growth rate before any perturbation effects (e.g., knockout or treatment) are applied.}
 
-\item{trt_eff_mu}{Mean of the treatment effect.}
+\item{trt_eff_mu}{Mean of the treatment effect. If `NULL`, there is no treatment effect (all zeros).}
 
 \item{trt_eff_sd}{Standard deviation of the treatment effect.}
 
 \item{sg_eff_prop1}{Proportion of sgRNAs with negative knockout effects.}
 
-\item{sg_eff_mu1}{Mean knockout effect for sgRNAs with negative effects.}
+\item{sg_eff_mu1}{Mean knockout effect for sgRNAs with negative effects. If `NULL`, there is no knockout effect (all zeros) and `sg_eff_prop1` and `sg_eff_mu2` are ignored.}
 
 \item{sg_eff_mu2}{Mean knockout effect for sgRNAs with positive effects. If not provided, defaults to -1*`sg_eff_mu1`.}
 
 \item{distbDNA_sd}{Standard deviation of the DNA damage response effect.}
 
-\item{distbDNA_mu}{Mean of the DNA damage response effect.}
+\item{distbDNA_mu}{Mean of the DNA damage response effect. If `NULL`, there is no DNA damage response effect (all zeros) and `distbDNA_sd` is ignored.}
 
 \item{sg_trt_eff_prop1}{Proportion of sgRNAs with negative interaction effects between sgRNA knockout and treatment.}
 
-\item{sg_trt_eff_mu1}{Mean interaction effect between sgRNA knockout and treatment for sgRNAs with negative interaction effects.}
+\item{sg_trt_eff_mu1}{Mean interaction effect between sgRNA knockout and treatment for sgRNAs with negative interaction effects. If `NULL`, there is no sgRNA-treatment interaction (all zeros) and `sg_trt_eff_prop1` and `sg_trt_eff_mu2` are ignored.}
 
 \item{sg_trt_eff_mu2}{Mean interaction effect between sgRNA knockout and treatment for sgRNAs with positive interaction effects. If not provided, defaults to -1*`sg_trt_eff_mu1`.}
 
 \item{distb_trt_eff_prop1}{Proportion of sgRNAs with negative interaction effects between DNA damage response and treatment.}
 
-\item{distb_trt_eff_mu1}{Mean interaction effect between DNA damage response and treatment for sgRNAs with negative interaction effects.}
+\item{distb_trt_eff_mu1}{Mean interaction effect between DNA damage response and treatment for sgRNAs with negative interaction effects. If `NULL`, there is no DNA damage-treatment interaction (all zeros) and `distb_trt_eff_prop1` and `distb_trt_eff_mu2` are ignored.}
 
 \item{distb_trt_eff_mu2}{Mean interaction effect between DNA damage response and treatment for sgRNAs with positive interaction effects. If not provided, defaults to -1*`distb_trt_eff_mu1`.}
 
-\item{sample_noise_SD}{Standard deviation of shared sample-level noise added to all sgRNAs within a simulated condition.}
+\item{sample_noise_SD}{Standard deviation of the experiment-level shared log-growth noise added to all sgRNAs within a simulated condition. It does not increase with \,code{days}. Default is 0 (none). Because it shifts every sgRNA in a sample by the same factor, library pooling and sequencing remove it, so it only changes the raw counts returned by `sim_crispr()` and has essentially no effect after `seq_add()`.}
 
-\item{noise_SD}{Standard deviation of additional sgRNA-specific technical noise added during growth-rate simulation.}
+\item{noise_SD}{Standard deviation of optional extra per-sgRNA noise added to the growth rate of every simulated sample (all conditions alike). It is not part of the calibrated model, which attributes replicate variability to `seeding_sd` and the technical steps; set it to 0 to match that model.}
 
 \item{days}{Number of time points (e.g., days) across which the experiment is simulated.}
 
-\item{reps}{Number of biological replicates per condition.}
+\item{reps}{Number of biological replicates. A single number applies to the T0 samples and to every condition. A named vector sets them separately, with names from `"T0"` and the requested `conditions` (for example `c(T0 = 3, ko = 4, ko_trt = 4)`); `T0` may be 0, and entries for conditions that are not requested are ignored.}
 
 \item{n_total}{Total number of sgRNAs, including knockout, non-targeting, and safe harbor controls.}
 
@@ -87,7 +100,7 @@ sim_crispr(
 \item{n_sfhb}{Number of safe harbor control sgRNAs.}
 
 \item{initial_dist}{Distribution used to generate initial sgRNA counts at the start of the experiment.
-Options are "normal", "binomial", or "customize".
+Options are "normal" (the default), "binomial", or "customize".
 If "normal", counts are drawn from a normal distribution.
 If "binomial", counts are drawn from a binomial distribution.
 If "customize", user-provided counts are used.}
@@ -102,21 +115,44 @@ For "binomial", this is the number of trials (size) in the binomial distribution
 
 \item{initial_count}{Numeric vector of user-defined initial sgRNA counts. Required when `initial_dist = "customize"`. Length must equal `n_total`.}
 
-\item{min_initial_count}{Minimum allowed initial sgRNA count.}
+\item{min_initial_count}{Minimum allowed initial sgRNA count. Initial counts below this value are raised to it, so with the default of 10 low counts are not reproduced as given (`sim_crispr_from_design()` sets it to 0). Initial counts are the same in every sample unless `seeding_sd` is positive, in which case each grown sample is seeded independently.}
+
+\item{conditions}{Which conditions to simulate besides the T0 samples (always returned): any of `"ctrl"` (no knockout, no treatment), `"ctrl_trt"` (treatment only), `"ko"` (knockout), and `"ko_trt"` (knockout plus treatment). Conditions not listed are not computed. Default is all four. Treatment terms that the requested conditions do not use are ignored (no treated condition: `trt_eff_mu` and every interaction setting; no `"ko_trt"`: the interaction settings), and an `NA` mean for a treatment term means none.}
+
+\item{sg_trt_eff_prop0}{Proportion of targeting sgRNAs with no knockout-treatment interaction at all. The interaction effects are drawn first and then zeroed for this share of guides, so values near 1 make the interaction sparse. Default is 0 (every targeting sgRNA has an interaction).}
+
+\item{distb_trt_eff_prop0}{Proportion of cutting sgRNAs (targeting and safe-harbor) with no DNA damage-treatment interaction at all. With the default 0, every cutting sgRNA carries the interaction (a global, two-way effect of cutting and treatment); larger values make it focal, a guide-specific effect that depends on the sgRNA as well as on DNA damage and treatment.}
+
+\item{sg_eff_prop0}{Proportion of targeting sgRNAs with no knockout effect at all. The effects are drawn first and then zeroed for this share of guides, so values near 1 make knockout effects sparse, with a mix of negative and positive effects set by `sg_eff_prop1`. Default is 0 (every targeting sgRNA has an effect).}
+
+\item{sg_trt_eff_follow_ko}{If `TRUE`, the knockout-treatment interaction follows the knockout effect instead of being drawn independently. The drawn interaction effects are reassigned so the largest go to the guides with the largest knockout effect, with the sign of that guide's knockout effect (a depleted guide is further depleted by treatment, an enriched one further enriched); `sg_trt_eff_prop1` and `sg_trt_eff_mu2` then only shape the magnitudes and the signs of any interactions left over once every knockout-affected guide has one. Those leftovers go to random guides with no knockout effect. Default is `FALSE` (independent draws).}
+
+\item{sg_eff_dist}{Optional distribution of knockout effects of the targeting sgRNAs, used instead of the signed-exponential mixture set by `sg_eff_prop1`, `sg_eff_mu1`, `sg_eff_mu2` and `sg_eff_prop0`, which are then ignored. Either the result of [fit_effect_distribution()] (estimated from a pilot or previous screen) or a numeric vector of growth-rate effects per day, resampled with replacement. Default is `NULL` (use the theoretical mixture).}
+
+\item{sg_trt_eff_dist}{Optional distribution of knockout-by-treatment interaction effects of the targeting sgRNAs, in the same forms as `sg_eff_dist`. When given, `sg_trt_eff_prop1`, `sg_trt_eff_mu1`, `sg_trt_eff_mu2` and `sg_trt_eff_prop0` are ignored. Default is `NULL`.}
+
+\item{sample_names}{Optional names for the simulated samples, one per sample in column order: the T0 samples first, then the conditions in the order `ctrl`, `ctrl_trt`, `ko`, `ko_trt`. Default is `NULL` (names such as `y0_rep1` and `ko_rep1`).}
+
+\item{sfhb_distb_effect, sfhb_distb_trt_effect}{Optional numeric vectors of cutting and cutting-by-treatment growth-rate effects per day for the safe-harbor guides, in their input row order. Each must have length `n_sfhb`. When supplied, these values replace the corresponding random effects for safe-harbor guides only; targeting-guide effects are unchanged. `NULL` retains the random draws.}
+
+\item{trt_ko_scale}{Fraction of the targeting-guide KO effect retained under treatment (0 to 1; default 1). The difference from untreated KO contributes to the reported total interaction.}
+
+\item{seeding_sd}{Standard deviation, on the natural-log scale, of the difference in starting abundance between independently seeded samples. Each grown sample starts from the library abundance of sgRNA \eqn{i} times \eqn{e^{\delta_{ij}}}, with \eqn{\delta_{ij} \sim N(0, \mathrm{seeding\_sd}^2)} drawn independently for every sgRNA and sample. It is the same for all sgRNAs, so it does not depend on abundance. T0 samples are not seeded. Default is 0 (no variability).}
 }
 \value{
 A list containing simulated read count matrices and the corresponding true effects for each sgRNA.
 The structure of the returned list depends on the specified `method`:
 \itemize{
-  \item If \code{method = "logit"}: returns \code{sim_raw}, \code{true_eff_t}, and \code{sim_full} for logistic growth.
-  \item If \code{method = "exp"}: returns \code{sim_raw}, \code{true_eff_t}, and \code{sim_full} for exponential growth.
-  \item If \code{method = "both"}: returns \code{sim_logit_raw}, \code{sim_exp_raw}, \code{true_eff_t}, \code{sim_logit_full}, and \code{sim_exp_full}.
+  \item If \code{method = "logit"}: returns \code{sim_raw}, \code{true_eff_t}, \code{sim_full}, and \code{sample_info} for logistic growth.
+  \item If \code{method = "exp"}: returns \code{sim_raw}, \code{true_eff_t}, \code{sim_full}, and \code{sample_info} for exponential growth.
+  \item If \code{method = "both"}: returns \code{sim_logit_raw}, \code{sim_exp_raw}, \code{true_eff_t}, \code{sim_logit_full}, \code{sim_exp_full}, and \code{sample_info}.
 }
 
 \describe{
   \item{\code{sim_raw}, \code{sim_logit_raw}, \code{sim_exp_raw}}{Raw counts from knockout samples only.}
   \item{\code{true_eff_t}}{Matrix of true effect values for each sgRNA under different conditions (e.g., knockout, treatment, interaction).}
   \item{\code{sim_full}, \code{sim_logit_full}, \code{sim_exp_full}}{Full raw count matrix including initial sgRNA counts, control samples, and knockout samples.}
+  \item{\code{sample_info}}{Data frame mapping each column of the full count matrix to its \code{condition} (\code{T0}, \code{ctrl}, \code{ctrl_trt}, \code{ko}, \code{ko_trt}) and \code{replicate} index within that condition.}
   \item{\code{params}}{List containing all input parameters used to run the simulation.}
 }
 }

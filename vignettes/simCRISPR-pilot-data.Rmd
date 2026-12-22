@@ -1,0 +1,387 @@
+---
+title: "Simulating screens from a pilot dataset"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+    toc_depth: 2
+    fig_caption: true
+vignette: >
+  %\VignetteIndexEntry{Simulating screens from a pilot dataset}
+  %\VignetteEncoding{UTF-8}
+  %\VignetteEngine{knitr::rmarkdown}
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE, comment = "#>", error = FALSE,
+  fig.width = 7, fig.height = 4, fig.align = "center", out.width = "100%")
+```
+
+Here we use a subset of the doxorubicin screen to illustrate two ways to simulate guide effects
+with `sim_crispr_from_design()`. In the first we specify parameter settings directly and
+in the second, we estimate the effect distributions from observed samples. 
+We simulate effects for individual guides rather
+than assigning one effect to all guides targeting the same gene.
+
+We set aside samples before fitting so that we can assess how well the simulations
+reproduce counts we did not use to select the parameters. We then use the fitted
+screen to examine how the choice of normalization reference affects the estimated
+treatment response.
+
+If needed, install simCRISPR as shown
+below and DESeq2 through Bioconductor (used for normalization).
+
+```{r load}
+# if (!requireNamespace("remotes", quietly = TRUE)) install.packages("remotes")
+# remotes::install_github("bachergroup/simCRISPR")
+
+library(simCRISPR)
+data(doxo_example)
+
+counts <- doxo_example$counts
+guides <- doxo_example$guide_info
+samples <- doxo_example$sample_info
+days <- doxo_example$days
+table(guides$type)
+table(samples$condition)
+```
+
+The example contains observed counts for 100 non-targeting guides, five safe-harbor
+guides, and 1,000 gene-targeting guides. T0 samples were collected at baseline;
+KO and TRT samples represent seven days of growth without and with doxorubicin,
+respectively.
+
+## Choose samples for fitting and evaluation
+
+Because the simulator assigns effects by row position, the count matrix must
+list non-targeting guides first, followed by safe-harbor guides and then
+gene-targeting guides. The simulator keeps the original guide and sample names
+and matches each sample's sequencing depth. Conditions need not have the same
+number of replicates.
+
+```{r design}
+nt <- which(guides$type == "non-targeting")
+safe <- which(guides$type == "safe-harbor")
+target <- which(guides$type == "targeting")
+
+
+cols <- split(samples$sample, samples$condition)
+training <- list(T0 = cols$T0[1:2], ko = cols$KO[1:3], trt = cols$TRT[1:3])
+held_out <- list(T0 = cols$T0[3], ko = cols$KO[4], trt = cols$TRT[4])
+groups <- list(T0 = cols$T0, ko = cols$KO, trt = cols$TRT)
+initial <- rowMeans(counts[, training$T0, drop = FALSE])
+```
+
+We estimate starting guide abundances by averaging the first two T0 samples.
+We use the first three KO and TRT replicates for fitting and reserve the last
+sample in each condition for evaluation. We match the sequencing depths of
+those held-out samples but do not use their guide counts to choose settings.
+
+## Estimate PCR variability from baseline samples
+
+The T0 samples let us assess technical variability before growth contributes to
+differences in guide abundance. We compare four values for the standard deviation
+of PCR efficiency and keep the pooling log-SD fixed at 0.01. For each value,
+we simulate amplification, pooling, and sequencing from the same starting
+abundances at the two observed training depths.
+
+We compare each simulated T0 sample with its observed counterpart using five
+quantiles of `log10(count + 1)` and the fraction of guides with zero reads.
+The score adds the mean absolute difference across the five quantiles to the
+absolute difference in zero fractions. We average this score over both samples
+and 25 simulations; lower values indicate closer agreement.
+
+```{r technical-calibration}
+t0 <- counts[, training$T0, drop = FALSE]
+t0_start <- t0
+t0_start[] <- initial
+pooling_sd <- 0.01
+count_probs <- c(0.05, 0.25, 0.5, 0.75, 0.95)
+count_error <- function(simulated, selected) {
+  mean(vapply(selected, function(sample) {
+    mean(abs(quantile(log10(simulated[, sample] + 1), count_probs) -
+               quantile(log10(counts[, sample] + 1), count_probs)))
+  }, numeric(1)))
+}
+
+pcr_grid <- data.frame(pcr_sd = c(0.005, 0.01, 0.02, 0.03))
+set.seed(42)
+pcr_grid$score <- vapply(pcr_grid$pcr_sd, function(candidate) {
+  mean(replicate(25, {
+    simulated <- suppressMessages(seq_add(
+      t0_start, pcr_sd = candidate, sf_sd = pooling_sd, depths = colSums(t0)))
+    zero_error <- mean(abs(colMeans(simulated == 0) - colMeans(t0 == 0)))
+    count_error(simulated, training$T0) + zero_error
+  }))
+}, numeric(1))
+selected_pcr <- pcr_grid$pcr_sd[which.min(pcr_grid$score)]
+knitr::kable(pcr_grid, digits = 4)
+```
+
+The lowest mean score corresponds to a PCR SD of `r selected_pcr`, which we use
+for the remaining simulations.
+
+## Estimate the shared cutting response
+
+We compare KO versus T0 to estimate knockout effects and TRT versus KO to
+estimate how those effects change under exposure. For each comparison,
+`normalized_lfc()` estimates DESeq2 `poscounts` size factors from the
+non-targeting guides. It then averages normalized counts within each group,
+adds a pseudocount of one to each mean, and takes the log2 ratio.
+
+```{r anchors}
+lfc_ko <- normalized_lfc(counts, from = training$T0, to = training$ko, controls = nt)
+lfc_trt <- normalized_lfc(counts, from = training$ko, to = training$trt, controls = nt)
+
+ko_center <- median(lfc_ko[safe])
+trt_center <- median(lfc_trt[safe])
+cutting_rate <- (ko_center - median(lfc_ko[nt])) * log(2) / days
+cutting_trt_rate <- (trt_center - median(lfc_trt[nt])) * log(2) / days
+c(cutting_per_day = cutting_rate, cutting_by_treatment_per_day = cutting_trt_rate)
+```
+
+Safe-harbor guides undergo cutting, whereas non-targeting guides do not. We use
+the difference between their median fold changes to estimate the DNA damage
+response (DDR) in KO versus T0 and the DDR-by-exposure interaction (DDRxE) in
+TRT versus KO. This assumes that safe-harbor guides reflect the cutting response
+of gene-targeting guides. With only five safe-harbor guides, their median may be
+sensitive to an individual guide. More controls can improve precision but do not
+guarantee that the guides are representative. Without safe-harbor guides, we can
+still model the overall targeting-guide response, but this comparison cannot
+separate the cutting response from gene-specific effects.
+
+## Settings shared by both simulations
+
+We apply the same DDR effect to all cutting guides. In TRT samples, we retain
+the full KO effect and draw the gene-by-exposure interaction (GxE) independently
+of the KO effect. Replicates vary through differences in starting guide
+abundance (`seeding_sd`) and through amplification, pooling, and sequencing.
+
+A treatment that slows the growth of all guides equally does not change their
+relative abundances. We therefore set the common exposure effect to zero; this
+does not imply that doxorubicin has no effect on absolute cell growth.
+
+```{r simulator}
+simulate_screen <- function(effect_args, seeding_sd = 0.15,
+                            cutting_trt = cutting_trt_rate) {
+  do.call(sim_crispr_from_design, c(list(
+    counts = counts, groups = list(T0 = groups$T0, ko = groups$ko, ko_trt = groups$trt),
+    n_ntgt = length(nt), n_sfhb = length(safe), days = days,
+    initial = initial, method = "exp", samples = "independent",
+    baseline_gr = log(2), trt_eff_mu = 0, trt_eff_sd = 0,
+    distbDNA_mu = cutting_rate, distbDNA_sd = 0,
+    distb_trt_eff_mu1 = cutting_trt, distb_trt_eff_sd = 0,
+    trt_ko_scale = 1, sg_trt_eff_follow_ko = FALSE,
+    seeding_sd = seeding_sd, noise_SD = 0, sample_noise_SD = 0,
+    pcr_sd = selected_pcr, sf_sd = pooling_sd), effect_args))
+}
+```
+
+## Simulate guide effects from a specified distribution
+
+For the first simulation, we specify a signed-exponential mixture rather than
+estimating effects from the Doxo data. In this example, a targeting guide has
+a 20% chance (`sg_eff_prop1`) of drawing a growth-inhibiting KO effect with a
+mean of -0.1 per day. The other component has mean zero (`sg_eff_mu2 = 0`), so
+guides assigned to it have no KO effect. We do not set any additional KO
+effects to zero (`sg_eff_prop0 = 0`). The corresponding `sg_trt_eff_*` settings
+describe GxE effects; here, we assign 80% of targeting guides no interaction.
+
+```{r theoretical}
+theory_args <- list(
+  sg_eff_prop1 = 0.2, sg_eff_mu1 = -0.1, sg_eff_mu2 = 0,
+  sg_trt_eff_prop1 = 0.5, sg_trt_eff_prop0 = 0.8, sg_trt_eff_mu1 = -0.05)
+set.seed(1)
+theory <- simulate_screen(theory_args)
+str(theory)
+head(theory$true_effects[, c("KO", "INT", "Distb", "DistbINT")])
+
+```
+
+The output includes a guide-by-sample count matrix (`counts`), the simulated
+daily growth-rate effects for each guide (`true_effects`), and the sample
+annotations (`sample_info`). The guide IDs match the original screen, but
+their effects are new draws from the specified distributions.
+
+## Estimate guide-effect distributions from the screen
+
+For the second simulation, we fit separate distributions to the observed
+targeting-guide fold changes for KO versus T0 and TRT versus KO. In each
+contrast, we use the safe-harbor median as the reference and assume a targeting guide at
+that median shows no effect beyond the shared cutting response.
+`fit_effect_distribution()` accounts for Gaussian measurement error when fitting
+the distribution and expresses the fitted effects as growth-rate changes per day.
+We use the spread of non-targeting fold changes to specify the error SD because
+the spread among targeting guides also includes biological effects.
+
+```{r fit}
+robust_sd <- function(x) IQR(x) / 1.349
+noise_fraction <- 0.75
+eff <- fit_effect_distribution(
+  lfc_ko[target], days = days, center = ko_center,
+  noise_sd = noise_fraction * robust_sd(lfc_ko[nt]))
+eff_trt <- fit_effect_distribution(
+  lfc_trt[target], days = days, center = trt_center,
+  noise_sd = noise_fraction * robust_sd(lfc_trt[nt]))
+eff
+eff_trt
+estimated_args <- list(sg_eff_dist = eff, sg_trt_eff_dist = eff_trt)
+set.seed(2)
+estimated <- simulate_screen(estimated_args)
+```
+
+Here we assume an error SD equal to 0.75 times the robust SD of non-targeting
+fold changes. In the manuscript, we also considered multipliers of 0.5 and 1.
+We keep the multiplier fixed here so that we can examine seeding variability
+separately. The fit cannot distinguish how strongly depleted guides are once
+their counts reach zero.
+
+## Estimate seeding variability from the KO samples
+
+Seeding variability describes how much a guide's starting abundance differs
+across samples before growth. We compare three seeding log-SDs while keeping
+the fitted effect distributions fixed. For each value, we compare three
+features of the simulated and observed training KO samples: the count quantiles,
+the spread of non-targeting fold changes, and the quantiles of targeting-guide
+fold changes. We express all three differences on a log10 scale and select the
+value with the lowest mean score. This value may also reflect sources of
+replicate variation that we do not model separately.
+
+```{r grid}
+lfc_probs <- c(0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99)
+training_score <- function(run) {
+  simulated_lfc <- normalized_lfc(
+    run$counts, from = training$T0, to = training$ko, controls = nt)
+  stopifnot(all(is.finite(simulated_lfc)))
+  count_error(run$counts, training$ko) +
+    abs(robust_sd(simulated_lfc[nt]) - robust_sd(lfc_ko[nt])) / log2(10) +
+    mean(abs(quantile(simulated_lfc[target], lfc_probs) -
+               quantile(lfc_ko[target], lfc_probs))) / log2(10)
+}
+
+seed_grid <- c(0.05, 0.15, 0.3)
+n_sims <- 3
+scores <- vapply(seq_along(seed_grid), function(i) {
+  vapply(seq_len(n_sims), function(run) {
+    set.seed(1000 * i + run)
+    training_score(simulate_screen(estimated_args, seeding_sd = seed_grid[i]))
+  }, numeric(1))
+}, numeric(n_sims))
+grid <- data.frame(seeding_sd = seed_grid, score = colMeans(scores),
+                   simulation_se = apply(scores, 2, sd) / sqrt(n_sims))
+knitr::kable(grid, digits = 4)
+selected_seed <- grid$seeding_sd[which.min(grid$score)]
+```
+
+We use three simulations per value to keep the example short. In practice,
+we recommend at least the 25 used in the manuscript, especially when two
+settings give similar scores.
+
+
+## Compare the simulations with held-out samples
+
+With the settings fixed, we simulate five new screens. For each held-out
+sample, we compare the simulated and observed count quantiles at the same
+sequencing depth. We also report the fraction of guides with zero reads as
+similar count quantiles do not necessarily mean that the simulation reproduces
+guide dropout.
+
+```{r held-out}
+n_validation <- 5
+validation <- lapply(seq_len(n_validation), function(run) {
+  set.seed(20000 + run)
+  simulate_screen(estimated_args, seeding_sd = selected_seed)
+})
+validation_scores <- do.call(rbind, lapply(seq_along(validation), function(run) {
+  do.call(rbind, lapply(names(held_out), function(condition) {
+    sample <- held_out[[condition]]
+    simulated <- validation[[run]]$counts
+    data.frame(
+      run = run, condition = condition, sample = sample,
+      count_quantile_error = count_error(simulated, sample),
+      zero_fraction_real = mean(counts[, sample] == 0),
+      zero_fraction_simulated = mean(simulated[, sample] == 0))
+  }))
+}))
+knitr::kable(aggregate(
+  cbind(count_quantile_error, zero_fraction_real, zero_fraction_simulated) ~ condition,
+  validation_scores, mean), digits = 4)
+
+```
+
+Next we compare the distribution of targeting-guide fold changes for TRT
+versus KO in the observed screen and in one simulation from each approach.
+Unlike the held-out comparison above, this plot uses all replicates. It shows
+where the distributions agree or differ, rather than providing a separate
+test of the fit.
+
+```{r comparison}
+target_lfc <- function(m) normalized_lfc(
+  m, from = groups$ko, to = groups$trt, controls = nt)[target]
+curves <- list(Empirical = target_lfc(counts), Theoretical = target_lfc(theory$counts),
+               Estimated = target_lfc(validation[[1]]$counts))
+stopifnot(all(vapply(curves, function(x) all(is.finite(x)), logical(1))))
+knitr::kable(t(vapply(curves, quantile, numeric(5),
+                      probs = c(0.01, 0.05, 0.5, 0.95, 0.99))), digits = 3)
+densities <- lapply(curves, density, bw = 0.15)
+colors <- c("black", "#D55E00", "#0072B2")
+plot(NULL, xlim = range(vapply(densities, function(d) range(d$x), numeric(2))),
+     ylim = c(0, max(vapply(densities, function(d) max(d$y), numeric(1)))),
+     xlab = "TRT vs KO log2 fold change (NT normalized)", ylab = "Density")
+for (i in seq_along(densities)) lines(densities[[i]], col = colors[i], lwd = 2)
+legend("topright", names(curves), col = colors, lwd = 2, bty = "n")
+```
+
+## Examine how DDRxE affects normalization
+
+We now compare two scenarios: one with no DDRxE effect and one in which all
+cutting guides have a positive DDRxE effect of 0.03 per day. We keep the
+targeting-guide effect distributions fixed. These values illustrate how a
+shared cutting response can affect normalization.
+
+```{r assumptions}
+cutting_grid <- c(0, 0.03)
+normalization_check <- do.call(rbind, lapply(cutting_grid, function(rate) {
+  do.call(rbind, lapply(seq_len(n_sims), function(run) {
+    set.seed(30000 + run)
+    x <- simulate_screen(estimated_args, seeding_sd = selected_seed, cutting_trt = rate)
+    medians <- vapply(list(NT = nt, SFHB = safe), function(reference) {
+      lfc <- normalized_lfc(x$counts, from = groups$ko, to = groups$trt, controls = reference)
+      stopifnot(all(is.finite(lfc)))
+      median(lfc[target])
+    }, numeric(1))
+    data.frame(rate = rate, run = run, NT = medians[["NT"]], SFHB = medians[["SFHB"]],
+               gap = medians[["NT"]] - medians[["SFHB"]])
+  }))
+}))
+knitr::kable(aggregate(cbind(NT, SFHB, gap) ~ rate, normalization_check, mean), digits = 3)
+```
+
+The table gives the median targeting-guide fold change under each normalization
+and the difference between them (non-targeting minus safe-harbor), averaged
+over simulations. We use the same random seeds in both scenarios so that runs
+can also be compared in pairs. When targeting and safe-harbor guides share a
+DDRxE effect, normalization against safe-harbor guides can remove that shared
+shift. If only some cutting guides respond, the result depends on how well the
+safe-harbor guides represent the targeting guides.
+
+### Applying this approach to another screen
+
+For an existing screen, start with its guide annotations, sample groups,
+duration, and sequencing depths. Reserve samples for evaluation before selecting
+settings. Assess technical variability at T0 first, then compare the KO and TRT
+distributions. 
+
+For a planned screen without pilot counts, use a count-matrix template to specify
+the guides and sample names. Supply the starting guide abundances in `initial`
+and the sequencing depths in `depths`, in the order of the groups included
+(T0, control, treated control, KO, treated KO). In that case, the settings
+describe the screen you want to simulate rather than a fit to observed data.
+
+
+## Questions
+
+If you have a question about using simCRISPR for your screen or run into a problem with the package, please let us know through the [simCRISPR issue tracker](https://github.com/bachergroup/simCRISPR/issues). If you’re reporting an error, a short example and the error message will help us reproduce it.
+

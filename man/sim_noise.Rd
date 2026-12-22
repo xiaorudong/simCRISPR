@@ -18,3 +18,4 @@ A numeric vector of length `n_total`, each element independently drawn from a no
 This function simulates sgRNA-specific noise by drawing independent values from a normal distribution with mean 0
 and specified standard deviation.
 }
+\keyword{internal}
