@@ -1,25 +1,15 @@
 Package: simCRISPR
 Type: Package
 Title: Simulation Framework for CRISPR Pooled Screening Data
-Version: 0.99.0
+Version: 0.4.1
 Authors@R: c(person(given = "Xiaoru", family = "Dong", role = c("aut", "cre"), email = "xdong1@ufl.edu", comment = c(ORCID = "0000-0003-3039-3004")),
               person(given = "Rhonda", family = "Bacher", role = c("ctb", "fnd"), email = "rbacher@ufl.edu", comment = c(ORCID = "0000-0001-5787-476X")))
-Author: Xiaoru Dong [aut, cre], Rhonda Bacher [ctb, fnd]
-Maintainer: Xiaoru Dong <xdong1@ufl.edu>
-URL: https://github.com/bachergroup/simCRISPR
-BugReports: https://github.com/bachergroup/simCRISPR/issues
-Description: Provides a simulation framework for generating synthetic data from CRISPR pooled screening experiments. The simulation captures knockout, treatment and DNA damage effects and their interactions, with exponential or logistic cell growth, knockout effects drawn from a distribution estimated from a pilot screen, and PCR and sequencing noise at a chosen read depth per sample. A screen can be simulated with the guides, starting abundances, sample groups and read depths of an existing screen. Control-guide size-factor normalization helpers are included for evaluating normalization strategies.
+Description: Provides a simulation framework for generating synthetic data from CRISPR pooled screening experiments. The simulation captures key biological and experimental features. It supports both exponential and logistic cell growth models and allows flexible control of experimental design and technical variability.
 License: MIT + file LICENSE
-Depends:
-    R (>= 2.10)
 Encoding: UTF-8
+LazyData: true
 Imports:
     stats,
+    MASS,
     utils
-Suggests:
-    DESeq2,
-    knitr,
-    rmarkdown
-VignetteBuilder: knitr
-LazyData: true
-Config/roxygen2/version: 8.1.1
+RoxygenNote: 7.3.3
