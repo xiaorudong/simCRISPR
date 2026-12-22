@@ -1,10 +1,2 @@
 ^.*\.Rproj$
 ^\.Rproj\.user$
-^\.DS_Store$
-^R/\.DS_Store$
-^R/\.Rhistory$
-^man/\.DS_Store$
-^data-raw$
-^README\.html$
-
-^docs$
