@@ -19,6 +19,12 @@ You can install the latest version of `simCRISPR` from GitHub using:
 ```r
 if (!requireNamespace("devtools", quietly = TRUE))
     install.packages("devtools")
+    
+    devtools::install_github("bachergroup/simCRISPR")
+```
+## Example
+Here is a basic example of how to use the `simCRISPR` package to generate pooled CRISPR screening data:
+>>>>>>> 2a6459ea760f6f2ce65995f3823a0bbfd5ae6ddf
 
 devtools::install_github("bachergroup/simCRISPR")
 ```
